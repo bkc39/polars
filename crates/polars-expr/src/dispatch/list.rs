@@ -133,6 +133,24 @@ pub(super) fn shift(s: &[Column]) -> PolarsResult<Column> {
     list.lst_shift(periods).map(|ok| ok.into_column())
 }
 
+/// The offset a one-row argument holds, `None` for a null.
+fn scalar_offset(offset_s: &Column) -> PolarsResult<Option<i64>> {
+    let offset = offset_s.get(0)?;
+    if offset.is_null() {
+        return Ok(None);
+    }
+    offset.try_extract::<i64>().map(Some)
+}
+
+/// The length a one-row argument holds, `None` for a null.
+fn scalar_length(length_s: &Column) -> PolarsResult<Option<usize>> {
+    let length = length_s.get(0)?;
+    if length.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(length.extract::<usize>().unwrap_or(usize::MAX)))
+}
+
 pub(super) fn slice(args: &mut [Column]) -> PolarsResult<Column> {
     let s = &args[0];
     let list_ca = s.list()?;
@@ -157,19 +175,27 @@ pub(super) fn slice(args: &mut [Column]) -> PolarsResult<Column> {
         return Ok(out.into_column());
     }
 
+    // A column argument has one row in a one-row chunk, so a null in it gives a null row here as
+    // it does in a longer chunk.
+    let null_rows = || {
+        ListChunked::full_null_with_dtype(s.name().clone(), list_ca.len(), list_ca.inner_dtype())
+            .into_column()
+    };
+
     let mut out: ListChunked = match (offset_s.len(), length_s.len()) {
         (1, 1) => {
-            let offset = offset_s.get(0).unwrap().try_extract::<i64>()?;
-            let slice_len = length_s
-                .get(0)
-                .unwrap()
-                .extract::<usize>()
-                .unwrap_or(usize::MAX);
+            let (Some(offset), Some(slice_len)) =
+                (scalar_offset(offset_s)?, scalar_length(length_s)?)
+            else {
+                return Ok(null_rows());
+            };
             return Ok(list_ca.lst_slice(offset, slice_len).into_column());
         },
         (1, length_slice_len) => {
             check_slice_arg_shape(length_slice_len, list_ca.len(), "length")?;
-            let offset = offset_s.get(0).unwrap().try_extract::<i64>()?;
+            let Some(offset) = scalar_offset(offset_s)? else {
+                return Ok(null_rows());
+            };
             // cast to i64 as it is more likely that it is that dtype
             // instead of usize/u64 (we never need that max length)
             let length_ca = length_s.cast(&DataType::Int64)?;
@@ -186,11 +212,9 @@ pub(super) fn slice(args: &mut [Column]) -> PolarsResult<Column> {
         },
         (offset_len, 1) => {
             check_slice_arg_shape(offset_len, list_ca.len(), "offset")?;
-            let length_slice = length_s
-                .get(0)
-                .unwrap()
-                .extract::<usize>()
-                .unwrap_or(usize::MAX);
+            let Some(length_slice) = scalar_length(length_s)? else {
+                return Ok(null_rows());
+            };
             let offset_ca = offset_s.cast(&DataType::Int64)?;
             let offset_ca = offset_ca.i64().unwrap();
             list_ca
@@ -227,6 +251,10 @@ pub(super) fn slice(args: &mut [Column]) -> PolarsResult<Column> {
                 .collect_trusted()
         },
     };
+    // Without a list among the rows, the collected column does not know its inner dtype.
+    if out.null_count() == out.len() {
+        return Ok(null_rows());
+    }
     out.rename(s.name().clone());
     Ok(out.into_column())
 }

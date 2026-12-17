@@ -859,6 +859,9 @@ pub fn slice_broadcast_list(
     });
 
     let mut out: ListChunked = iter.collect_trusted();
+    if out.null_count() == out.len() {
+        return ListChunked::full_null_with_dtype(name, target_len, inner_dtype);
+    }
     out.rename(name);
     out
 }
