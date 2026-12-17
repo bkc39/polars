@@ -58,6 +58,9 @@ where
     for<'b> T::Physical<'b>: TotalHash + TotalEq + ToTotalOrd + Copy,
     for<'b> <T::Physical<'b> as ToTotalOrd>::TotalOrdItem: Hash + Eq + Copy,
 {
+    // `offsets` rechunks and `get_inner` does not, so on a sliced list of several chunks they
+    // only agree after one rechunk for both.
+    let other = other.rechunk();
     let offsets = other.offsets()?;
     let inner = other.get_inner();
     let inner: &ChunkedArray<T> = inner.as_ref().as_ref();
