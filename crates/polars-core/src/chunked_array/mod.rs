@@ -769,7 +769,8 @@ impl ArrayChunked {
         let field = Arc::new(Field::new(name, dtype));
         if width == 0 {
             use arrow::array::builder::{ArrayBuilder, make_builder};
-            let values = make_builder(&inner_dtype.to_arrow(CompatLevel::newest())).freeze();
+            let values =
+                make_builder(&inner_dtype.to_physical().to_arrow(CompatLevel::newest())).freeze();
             return ArrayChunked::new_with_compute_len(
                 field,
                 vec![FixedSizeListArray::new(arrow_dtype, length, values, None).into_boxed()],
