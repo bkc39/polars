@@ -494,9 +494,7 @@ fn is_in_null(s: &Series, other: &Series, nulls_equal: bool) -> PolarsResult<Boo
                         std::iter::repeat_n(other.has_nulls(), ca_in.len()),
                     )
                 } else {
-                    other.apply_amortized_generic(|opt_s| {
-                        Some(opt_s.map(|s| s.as_ref().has_nulls()) == Some(true))
-                    })
+                    other.apply_amortized_generic(|opt_s| opt_s.map(|s| s.as_ref().has_nulls()))
                 }
             },
             #[cfg(feature = "dtype-array")]
@@ -516,17 +514,15 @@ fn is_in_null(s: &Series, other: &Series, nulls_equal: bool) -> PolarsResult<Boo
                         std::iter::repeat_n(other.has_nulls(), ca_in.len()),
                     )
                 } else {
-                    other.apply_amortized_generic(|opt_s| {
-                        Some(opt_s.map(|s| s.as_ref().has_nulls()) == Some(true))
-                    })
+                    other.apply_amortized_generic(|opt_s| opt_s.map(|s| s.as_ref().has_nulls()))
                 }
             },
             _ => polars_bail!(opq = is_in, ca_in.dtype(), other.dtype()),
         })
     } else {
-        let out = s.cast(&DataType::Boolean)?;
-        let ca_bool = out.bool()?.clone();
-        Ok(ca_bool)
+        // One item broadcasts over `other`'s rows.
+        let len = if s.len() == 1 { other.len() } else { s.len() };
+        Ok(BooleanChunked::full_null(s.name().clone(), len))
     }
 }
 
