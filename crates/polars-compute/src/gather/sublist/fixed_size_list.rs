@@ -1,4 +1,5 @@
 use arrow::array::{ArrayRef, FixedSizeListArray, PrimitiveArray};
+use arrow::compute::utils::combine_validities_and;
 use arrow::datatypes::IdxArr;
 use arrow::legacy::index::IndexToUsize;
 use arrow::legacy::utils::CustomIterTools;
@@ -41,6 +42,12 @@ fn sub_fixed_size_list_get_indexes(width: usize, index: &PrimitiveArray<i64>) ->
         .collect_trusted()
 }
 
+/// Masks the indexes of null rows, whose values are not the row's.
+fn mask_null_rows(take_by: IdxArr, arr: &FixedSizeListArray) -> IdxArr {
+    let validity = combine_validities_and(take_by.validity(), arr.validity());
+    take_by.with_validity(validity)
+}
+
 pub fn sub_fixed_size_list_get_literal(
     arr: &FixedSizeListArray,
     index: i64,
@@ -50,6 +57,7 @@ pub fn sub_fixed_size_list_get_literal(
     if !null_on_oob && take_by.null_count() > 0 {
         polars_bail!(ComputeError: "get index is out of bounds");
     }
+    let take_by = mask_null_rows(take_by, arr);
 
     let values = arr.values();
     // SAFETY:
@@ -66,6 +74,7 @@ pub fn sub_fixed_size_list_get(
     if !null_on_oob && take_by.null_count() > 0 {
         polars_bail!(ComputeError: "get index is out of bounds");
     }
+    let take_by = mask_null_rows(take_by, arr);
 
     let values = arr.values();
     // SAFETY:
