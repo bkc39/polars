@@ -157,18 +157,20 @@ pub trait ArrayNameSpace: AsArray {
     }
 
     fn array_slice(&self, offset: i64, length: i64) -> PolarsResult<Series> {
-        let slice_arr: ArrayChunked = unary_kernel(
-            self.as_array(),
-            move |arr: &FixedSizeListArray| -> FixedSizeListArray {
-                let length: usize = if length < 0 {
-                    (arr.size() as i64 + length).max(0)
-                } else {
-                    length
-                }
-                .try_into()
-                .expect("Length can not be larger than i64::MAX");
-                let (raw_offset, slice_len) = slice_offsets(offset, length, arr.size());
+        let ca = self.as_array();
+        let width = ca.width();
+        let length: usize = if length < 0 {
+            (width as i64 + length).max(0)
+        } else {
+            length
+        }
+        .try_into()
+        .expect("Length can not be larger than i64::MAX");
+        let (raw_offset, slice_len) = slice_offsets(offset, length, width);
 
+        let slice_arr: ArrayChunked = unary_kernel(
+            ca,
+            move |arr: &FixedSizeListArray| -> FixedSizeListArray {
                 let mut builder = make_builder(arr.values().dtype());
                 builder.reserve(slice_len * arr.len());
 
@@ -199,6 +201,15 @@ pub trait ArrayNameSpace: AsArray {
                 )
             },
         );
+        // The chunks read back as their physical dtype; the elements keep the column's.
+        let dtype = DataType::Array(Box::new(ca.inner_dtype().clone()), slice_len);
+        let slice_arr = unsafe {
+            ArrayChunked::from_chunks_and_dtype(
+                ca.name().clone(),
+                slice_arr.chunks().clone(),
+                dtype,
+            )
+        };
         Ok(slice_arr.into_series())
     }
 }
