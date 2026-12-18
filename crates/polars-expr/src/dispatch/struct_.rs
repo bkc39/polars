@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use polars_core::error::{PolarsResult, polars_err};
+use polars_core::error::{PolarsResult, polars_ensure, polars_err};
 use polars_core::prelude::{
     Column, InitHashMaps, IntoColumn, PlIndexMap, StringChunked, StructChunked,
 };
@@ -32,6 +32,12 @@ pub(super) fn get_by_name(s: &Column, name: &str) -> PolarsResult<Column> {
 
 pub(super) fn rename_fields(s: &Column, names: Arc<[PlSmallStr]>) -> PolarsResult<Column> {
     let ca = s.struct_()?;
+    // A struct whose dtype the plan did not know is checked here.
+    polars_ensure!(
+        names.len() == ca.struct_fields().len(),
+        SchemaMismatch: "struct.rename_fields got {} names for {} fields",
+        names.len(), ca.struct_fields().len(),
+    );
     let fields = ca
         .fields_as_series()
         .iter()

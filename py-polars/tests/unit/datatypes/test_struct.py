@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import operator
-import re
 from dataclasses import dataclass
 from datetime import datetime, time
 from typing import TYPE_CHECKING, Any
@@ -1103,14 +1102,11 @@ def test_struct_null_zip() -> None:
     )
 
 
-def test_rename_fields_len_mismatch_deprecated() -> None:
+def test_rename_fields_len_mismatch_raises() -> None:
     s = pl.Series("s", [{"a": 1, "b": 2}])
-    s.struct.rename_fields(["x"])  # Should not warn
-
-    msg = "struct.rename_fields() argument has a different number of fields than the struct it operates on"
-    with pytest.warns(DeprecationWarning, match=re.escape(f"{msg} (1 vs 2)")):
+    with pytest.raises(pl.exceptions.SchemaError, match="got 1 names for 2 fields"):
         s.struct.rename_fields(["x"])
-    with pytest.warns(DeprecationWarning, match=re.escape(f"{msg} (3 vs 2)")):
+    with pytest.raises(pl.exceptions.SchemaError, match="got 3 names for 2 fields"):
         s.struct.rename_fields(["x", "y", "z"])
 
 
