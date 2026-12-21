@@ -2,6 +2,7 @@ use std::hash::Hash;
 
 use arrow::array::BooleanArray;
 use arrow::bitmap::BitmapBuilder;
+use arrow::compute::utils::combine_validities_and;
 use polars_core::prelude::arity::{unary_elementwise, unary_elementwise_values};
 use polars_core::prelude::*;
 use polars_core::{with_match_categorical_physical_type, with_match_physical_numeric_polars_type};
@@ -636,8 +637,9 @@ fn is_in_row_encoded(
         };
     }
 
-    assert_eq!(mask.null_count(), 0);
-    mask.with_validities(&[validity]);
+    // The nested helpers already give a null row of `other` a null; keep it.
+    let validity = combine_validities_and(mask.rechunk_validity().as_ref(), validity.as_ref());
+    mask.set_validity(validity);
 
     Ok(mask)
 }

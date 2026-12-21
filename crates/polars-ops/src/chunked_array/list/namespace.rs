@@ -85,6 +85,9 @@ pub trait ListNameSpaceImpl: AsList {
                     Some(separator) => self.join_literal(separator, ignore_nulls),
                     _ => Ok(StringChunked::full_null(ca.name().clone(), ca.len())),
                 },
+                // `join_many` zips and stops at the shorter side; a one-row list broadcasts.
+                n if ca.len() == 1 => ca.new_from_index(0, n).lst_join(separator, ignore_nulls),
+                n if n != ca.len() => polars_bail!(length_mismatch = "list.join", ca.len(), n),
                 _ => self.join_many(separator, ignore_nulls),
             },
             dt => polars_bail!(op = "`lst.join`", got = dt, expected = "String"),
