@@ -7,6 +7,36 @@ use serde_json::Value;
 
 use super::*;
 
+/// Whether `row` can stand as one element of the joined `[r0,r1,...]` that
+/// `json_decode` parses: not blank, its strings closed, its brackets balanced
+/// and no comma between top-level values. Otherwise the join moves values
+/// from one row to another.
+fn is_one_json_element(row: &str) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for b in row.bytes() {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {},
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            b',' if depth == 0 => return false,
+            _ => {},
+        }
+    }
+    !in_string && depth == 0 && !row.trim().is_empty()
+}
+
 pub fn extract_json(expr: &PathCompiled, json_str: &str) -> Option<String> {
     serde_json::from_str(json_str).ok().and_then(|value| {
         // TODO: a lot of heap allocations here. Improve json path by adding a take?
@@ -98,6 +128,14 @@ pub trait Utf8JsonPathImpl: AsString {
         infer_schema_len: Option<usize>,
     ) -> PolarsResult<Series> {
         let ca = self.as_string();
+        if let Some(i) = ca
+            .iter()
+            .position(|row| row.is_some_and(|row| !is_one_json_element(row)))
+        {
+            polars_bail!(
+                ComputeError: "error deserializing JSON: row {} is not a single JSON value", i
+            );
+        }
         // Ignore extra fields instead of erroring if the dtype was explicitly given.
         let allow_extra_fields_in_struct = dtype.is_some();
         let mut needs_cast = false;
@@ -126,6 +164,10 @@ pub trait Utf8JsonPathImpl: AsString {
             allow_extra_fields_in_struct,
         )
         .map_err(|e| polars_err!(ComputeError: "error deserializing JSON: {}", e))?;
+        polars_ensure!(
+            array.len() == ca.len(),
+            ComputeError: "error deserializing JSON: {} rows decoded from {}", array.len(), ca.len()
+        );
         let s = Series::try_from((PlSmallStr::EMPTY, array))?;
         if needs_cast {
             s.strict_cast(&dtype.unwrap())
