@@ -97,7 +97,12 @@ impl ChunkReverse for StringChunked {
 impl ChunkReverse for ArrayChunked {
     fn reverse(&self) -> Self {
         if !self.inner_dtype().is_primitive_numeric() {
-            todo!("reverse for FixedSizeList with non-numeric dtypes not yet supported")
+            // The builder below takes numeric elements only; gather the rows in reverse.
+            let idx = IdxCa::from_vec(
+                PlSmallStr::EMPTY,
+                (0..self.len() as IdxSize).rev().collect(),
+            );
+            return unsafe { self.take_unchecked(&idx) };
         }
         let ca = self.rechunk();
         let arr = ca.downcast_as_array();

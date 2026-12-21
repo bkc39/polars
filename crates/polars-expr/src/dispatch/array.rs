@@ -63,11 +63,11 @@ pub(super) fn length(s: &Column) -> PolarsResult<Column> {
 }
 
 pub(super) fn max(s: &Column) -> PolarsResult<Column> {
-    Ok(s.array()?.array_max().into())
+    Ok(s.array()?.array_max()?.into())
 }
 
 pub(super) fn min(s: &Column) -> PolarsResult<Column> {
-    Ok(s.array()?.array_min().into())
+    Ok(s.array()?.array_min()?.into())
 }
 
 pub(super) fn sum(s: &Column) -> PolarsResult<Column> {

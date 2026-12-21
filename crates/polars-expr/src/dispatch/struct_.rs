@@ -118,6 +118,7 @@ pub(super) fn to_json(col: &Column) -> PolarsResult<Column> {
     use polars_core::prelude::CompatLevel;
 
     let s = col.as_materialized_series();
+    polars_json::json::write::check_serializable(&s.dtype().to_arrow(CompatLevel::newest()))?;
     let iter = (0..s.n_chunks()).map(|i| {
         polars_json::json::write::serialize_to_utf8(&*s.to_arrow(i, CompatLevel::newest()))
     });

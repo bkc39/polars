@@ -71,7 +71,8 @@ pub fn sub_fixed_size_list_get(
     null_on_oob: bool,
 ) -> PolarsResult<ArrayRef> {
     let take_by = sub_fixed_size_list_get_indexes(arr.size(), index);
-    if !null_on_oob && take_by.null_count() > 0 {
+    // A null index gives a null; only a non-null one can be out of bounds.
+    if !null_on_oob && take_by.null_count() > index.null_count() {
         polars_bail!(ComputeError: "get index is out of bounds");
     }
     let take_by = mask_null_rows(take_by, arr);

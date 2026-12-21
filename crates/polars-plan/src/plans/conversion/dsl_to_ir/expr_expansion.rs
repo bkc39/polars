@@ -650,11 +650,13 @@ fn expand_expression_rec(
                             };
                             let schema = Schema::from_iter(fields);
                             let fields = selector.into_columns(&schema, &Default::default())?;
-                            out.extend(
-                                fields
-                                    .into_iter()
-                                    .map(|f| e.clone().struct_().field_by_name(&f)),
-                            );
+                            // Not `field_by_name`, which reads a field named `*` or `^...$`
+                            // as a selector again.
+                            out.extend(fields.into_iter().map(|f| {
+                                e.clone().map_unary(FunctionExpr::StructExpr(
+                                    StructFunction::FieldByName(f),
+                                ))
+                            }));
                         }
                     },
                     _ => {

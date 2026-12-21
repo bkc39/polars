@@ -1,6 +1,6 @@
 //! APIs to write to JSON
 mod serialize;
-pub use serialize::{JsonSerializer, new_serializer};
+pub use serialize::{JsonSerializer, check_serializable, new_serializer};
 mod utf8;
 
 use std::io::Write;

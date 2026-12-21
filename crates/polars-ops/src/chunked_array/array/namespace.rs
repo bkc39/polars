@@ -11,6 +11,7 @@ use super::*;
 use crate::chunked_array::array::count::array_count_matches;
 use crate::chunked_array::array::count::count_boolean_bits;
 use crate::chunked_array::array::sum_mean::sum_with_nulls;
+use crate::chunked_array::list::ListNameSpaceImpl;
 use crate::prelude::array::get::array_get;
 use crate::prelude::array::join::array_join;
 use crate::prelude::array::sum_mean::sum_array_numerical;
@@ -25,23 +26,36 @@ pub fn has_inner_nulls(ca: &ArrayChunked) -> bool {
     false
 }
 
-fn get_agg(ca: &ArrayChunked, agg_type: AggType) -> Series {
-    min_max::array_dispatch(ca, agg_type)
+fn get_agg(ca: &ArrayChunked, agg_type: AggType) -> PolarsResult<Series> {
+    if ca.width() > 0 && ca.inner_dtype().is_primitive_numeric() {
+        return Ok(min_max::array_dispatch(ca, agg_type));
+    }
+    // The list kernels take any ordered element, and width 0.
+    let ca = ca.to_list();
+    match agg_type {
+        AggType::Min => ca.lst_min(),
+        AggType::Max => ca.lst_max(),
+    }
 }
 
 pub trait ArrayNameSpace: AsArray {
-    fn array_max(&self) -> Series {
+    fn array_max(&self) -> PolarsResult<Series> {
         let ca = self.as_array();
         get_agg(ca, AggType::Max)
     }
 
-    fn array_min(&self) -> Series {
+    fn array_min(&self) -> PolarsResult<Series> {
         let ca = self.as_array();
         get_agg(ca, AggType::Min)
     }
 
     fn array_sum(&self) -> PolarsResult<Series> {
         let ca = self.as_array();
+
+        // The numeric kernels step by the width.
+        if ca.width() == 0 {
+            return ca.to_list().lst_sum();
+        }
 
         if has_inner_nulls(ca) {
             return sum_with_nulls(ca, ca.inner_dtype());
@@ -179,6 +193,8 @@ pub trait ArrayNameSpace: AsArray {
                 let values = arr.values().as_ref();
                 for row in 0..arr.len() {
                     if !arr.is_valid(row) {
+                        // A null row still holds `slice_len` slots.
+                        builder.extend_nulls(slice_len);
                         validity.push(false);
                         continue;
                     }

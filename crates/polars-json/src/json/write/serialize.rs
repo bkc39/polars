@@ -17,6 +17,7 @@ use arrow::temporal_conversions::{
 use arrow::types::NativeType;
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use num_traits::{Float, ToPrimitive};
+use polars_error::{PolarsResult, polars_ensure};
 use polars_utils::float16::pf16;
 use streaming_iterator::StreamingIterator;
 
@@ -633,6 +634,50 @@ pub fn new_serializer<'a>(
         ArrowDataType::Null => null_serializer(array.len(), offset, take),
         other => todo!("Writing {:?} to JSON", other),
     }
+}
+
+/// Errors for a `dtype` that [`new_serializer`] cannot write, such as binary.
+pub fn check_serializable(dtype: &ArrowDataType) -> PolarsResult<()> {
+    let serializable = match dtype.to_storage() {
+        ArrowDataType::Struct(fields) => {
+            return fields.iter().try_for_each(|field| check_serializable(&field.dtype));
+        },
+        ArrowDataType::FixedSizeList(field, _) | ArrowDataType::LargeList(field) => {
+            return check_serializable(&field.dtype);
+        },
+        ArrowDataType::Dictionary(key, value, _) => {
+            matches!(key, IntegerType::UInt8 | IntegerType::UInt16 | IntegerType::UInt32)
+                && matches!(&**value, ArrowDataType::Utf8View)
+        },
+        #[cfg(feature = "dtype-decimal")]
+        ArrowDataType::Decimal(_, _) => true,
+        ArrowDataType::Timestamp(tu, None) | ArrowDataType::Duration(tu) => {
+            !matches!(tu, TimeUnit::Second)
+        },
+        ArrowDataType::Time64(tu) => matches!(tu, TimeUnit::Nanosecond),
+        ArrowDataType::Boolean
+        | ArrowDataType::Int8
+        | ArrowDataType::Int16
+        | ArrowDataType::Int32
+        | ArrowDataType::Int64
+        | ArrowDataType::Int128
+        | ArrowDataType::UInt8
+        | ArrowDataType::UInt16
+        | ArrowDataType::UInt32
+        | ArrowDataType::UInt64
+        | ArrowDataType::UInt128
+        | ArrowDataType::Float16
+        | ArrowDataType::Float32
+        | ArrowDataType::Float64
+        | ArrowDataType::LargeUtf8
+        | ArrowDataType::Utf8View
+        | ArrowDataType::Date32
+        | ArrowDataType::Timestamp(_, Some(_))
+        | ArrowDataType::Null => true,
+        _ => false,
+    };
+    polars_ensure!(serializable, ComputeError: "cannot write {:?} to JSON", dtype);
+    Ok(())
 }
 
 fn serialize_item<'a>(

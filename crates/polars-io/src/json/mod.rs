@@ -142,7 +142,9 @@ where
             .map(|s| {
                 #[cfg(feature = "object")]
                 polars_ensure!(!matches!(s.dtype(), DataType::Object(_)), ComputeError: "cannot write 'Object' datatype to json");
-                Ok(s.field().to_arrow(CompatLevel::newest()))
+                let field = s.field().to_arrow(CompatLevel::newest());
+                polars_json::json::write::check_serializable(&field.dtype)?;
+                Ok(field)
             })
             .collect::<PolarsResult<Vec<_>>>()?;
         let batches = df
@@ -187,7 +189,9 @@ where
             .map(|s| {
                 #[cfg(feature = "object")]
                 polars_ensure!(!matches!(s.dtype(), DataType::Object(_)), ComputeError: "cannot write 'Object' datatype to json");
-                Ok(s.field().to_arrow(CompatLevel::newest()))
+                let field = s.field().to_arrow(CompatLevel::newest());
+                polars_json::json::write::check_serializable(&field.dtype)?;
+                Ok(field)
             })
             .collect::<PolarsResult<Vec<_>>>()?;
         let chunks = df.iter_chunks(CompatLevel::newest(), false);
