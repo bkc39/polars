@@ -113,6 +113,11 @@ pub(super) fn arg_max(s: &Column) -> PolarsResult<Column> {
 pub(super) fn get(s: &[Column], null_on_oob: bool) -> PolarsResult<Column> {
     let ca = s[0].array()?;
     let index = s[1].cast(&DataType::Int64)?;
+    // An index the cast cannot hold is out of bounds, not a null index.
+    polars_ensure!(
+        null_on_oob || index.null_count() == s[1].null_count(),
+        ComputeError: "get index is out of bounds"
+    );
     let index = index.i64().unwrap();
     ca.array_get(index, null_on_oob).map(Column::from)
 }

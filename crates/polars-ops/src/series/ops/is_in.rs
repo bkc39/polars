@@ -630,7 +630,16 @@ fn is_in_row_encoded(
 
     let mut validity = other.rechunk_validity();
     if !nulls_equal {
-        validity = match (validity, s.rechunk_validity()) {
+        // A one-row item broadcasts: a null item gives every row a null.
+        let s_validity = if s.len() == 1 && other.len() != 1 {
+            if s.has_nulls() {
+                return Ok(BooleanChunked::full_null(ca_in.name().clone(), other.len()));
+            }
+            None
+        } else {
+            s.rechunk_validity()
+        };
+        validity = match (validity, s_validity) {
             (None, None) => None,
             (Some(v), None) | (None, Some(v)) => Some(v),
             (Some(l), Some(r)) => Some(arrow::bitmap::and(&l, &r)),
