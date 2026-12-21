@@ -254,7 +254,9 @@ impl ChunkExplode for ArrayChunked {
             if options.keep_nulls {
                 num_nulls += self.null_count();
             }
-            let offsets = (0..num_nulls as i64 + 1).collect::<Vec<i64>>();
+            // One offset per input row: every row is empty, so the flags and the validity
+            // decide which rows a frame explode keeps.
+            let offsets = vec![0i64; self.len() + 1];
             // SAFETY: monotonically increasing
             let offsets = unsafe { OffsetsBuffer::new_unchecked(offsets.into()) };
             let s = Column::new_scalar(

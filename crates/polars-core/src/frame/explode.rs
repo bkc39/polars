@@ -1,3 +1,4 @@
+use arrow::bitmap::Bitmap;
 use arrow::offset::OffsetsBuffer;
 use polars_utils::pl_str::PlSmallStr;
 use rayon::prelude::*;
@@ -108,19 +109,29 @@ impl DataFrame {
             Ok(())
         }
 
+        // The rows that row `i` emits, as `offsets_to_indexes` counts them. A null and an
+        // empty list both have length 0, but emit differently when exactly one flag is off.
+        let emitted = |offsets: &[i64], validity: Option<&Bitmap>, i: usize| -> i64 {
+            let len = offsets[i + 1] - offsets[i];
+            if len > 0 {
+                return len;
+            }
+            let is_valid = validity.is_none_or(|v| v.get_bit(i));
+            ((is_valid && options.empty_as_null) || (!is_valid && options.keep_nulls)) as i64
+        };
+        let first_validity = columns[0].rechunk_validity();
+
         let check_offsets = || {
             let first_offsets = exploded_columns[0].1.as_slice();
-            for (_, offsets) in &exploded_columns[1..] {
+            for ((_, offsets), column) in exploded_columns[1..].iter().zip(&columns[1..]) {
                 let offsets = offsets.as_slice();
+                let validity = column.rechunk_validity();
 
-                let offset_l = first_offsets[0];
-                let offset_r = offsets[0];
-                let all_equal_len = first_offsets.len() != offsets.len() || {
-                    first_offsets
-                        .iter()
-                        .zip(offsets.iter())
-                        .all(|(l, r)| (*l - offset_l) == (*r - offset_r))
-                };
+                let all_equal_len = first_offsets.len() == offsets.len()
+                    && (0..first_offsets.len().saturating_sub(1)).all(|i| {
+                        emitted(first_offsets, first_validity.as_ref(), i)
+                            == emitted(offsets, validity.as_ref(), i)
+                    });
 
                 polars_ensure!(all_equal_len,
                     ShapeMismatch: "exploded columns must have matching element counts"
@@ -129,14 +140,13 @@ impl DataFrame {
             Ok(())
         };
         let process_first = || {
-            let validity = columns[0].rechunk_validity();
             let (exploded, offsets) = &exploded_columns[0];
 
             let row_idx = offsets_to_indexes(
                 offsets.as_slice(),
                 exploded.len(),
                 options,
-                validity.as_ref(),
+                first_validity.as_ref(),
             );
             let mut row_idx = IdxCa::from_vec(PlSmallStr::EMPTY, row_idx);
             row_idx.set_sorted_flag(IsSorted::Ascending);
@@ -337,6 +347,46 @@ mod test {
         ]?;
 
         assert!(out.equals_missing(&expected));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_explode_null_beside_empty_list() -> PolarsResult<()> {
+        let one = Series::new(PlSmallStr::from_static("x"), &[1i64]);
+        let seven = Series::new(PlSmallStr::from_static("x"), &[7i64]);
+        let g = Column::new(PlSmallStr::from_static("g"), [1i32, 2, 3]);
+        let a = Column::new(
+            PlSmallStr::from_static("a"),
+            [None, Some(one.clone()), Some(one.clear())],
+        );
+        let b = Column::new(
+            PlSmallStr::from_static("b"),
+            [Some(seven.clear()), Some(seven), None],
+        );
+        let df = DataFrame::new_infer_height(vec![g, a, b])?;
+        let explode = |empty_as_null, keep_nulls| {
+            df.explode(
+                ["a", "b"],
+                ExplodeOptions {
+                    empty_as_null,
+                    keep_nulls,
+                },
+            )
+        };
+        let g = |out: DataFrame| -> PolarsResult<Vec<i32>> {
+            Ok(out
+                .column("g")?
+                .as_materialized_series()
+                .i32()?
+                .into_no_null_iter()
+                .collect())
+        };
+
+        assert!(explode(false, true).is_err());
+        assert!(explode(true, false).is_err());
+        assert_eq!(g(explode(true, true)?)?, &[1, 2, 3]);
+        assert_eq!(g(explode(false, false)?)?, &[2]);
         Ok(())
     }
 
