@@ -81,12 +81,14 @@ fn cast_impl_inner(
     if let DataType::List(child_type) = dtype
         && child_type.to_physical() != **child_type
     {
-        // The leaves take a logical cast first; below, only the container changes.
-        let inner =
-            Series::try_from((name.clone(), chunks.to_vec()))?.cast_with_options(child_type, options)?;
-        let chunks = cast_chunks(inner.chunks(), &dtype.to_physical(), options)?;
-        // SAFETY: the chunks hold the physical values of `dtype`.
-        return Ok(unsafe { Series::from_chunks_and_dtype_unchecked(name, chunks, dtype) });
+        // Only the container changes here, as its nulls are the column's; the leaves take a
+        // logical cast after it.
+        let flat = Series::try_from((name.clone(), chunks.to_vec()))?;
+        let list_type = DataType::List(Box::new(flat.dtype().clone()));
+        let chunks = cast_chunks(chunks, &list_type, options)?;
+        // SAFETY: the chunks were just cast to `list_type`, which is physical.
+        let list = unsafe { Series::from_chunks_and_dtype_unchecked(name, chunks, &list_type) };
+        return list.cast_with_options(dtype, options);
     }
 
     let chunks = match dtype {
