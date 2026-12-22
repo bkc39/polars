@@ -200,7 +200,19 @@ impl SeriesTrait for SeriesWrap<StructChunked> {
     }
 
     fn deposit(&self, validity: &Bitmap) -> Series {
-        self.0.deposit(validity).into_series()
+        assert_eq!(validity.set_bits(), self.0.len());
+        let mut next: IdxSize = 0;
+        let idx: IdxCa = validity
+            .iter()
+            .map(|valid| {
+                valid.then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        // SAFETY: the indices count the set bits, one for each row.
+        unsafe { self.0.take_unchecked(&idx) }.into_series()
     }
 
     fn len(&self) -> usize {

@@ -218,8 +218,8 @@ impl SeriesTrait for NullChunked {
     }
 
     fn deposit(&self, validity: &Bitmap) -> Series {
-        assert_eq!(validity.set_bits(), 0);
-        self.clone().into_series()
+        assert_eq!(validity.set_bits(), self.len());
+        NullChunked::new(self.name.clone(), validity.len()).into_series()
     }
 
     fn len(&self) -> usize {
