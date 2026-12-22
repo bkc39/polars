@@ -8,12 +8,16 @@ use serde_json::Value;
 use super::*;
 
 /// Whether `row` can stand as one element of the joined `[r0,r1,...]` that
-/// `json_decode` parses: not blank, its strings closed, its brackets balanced
-/// and no comma between top-level values. Otherwise the join moves values
-/// from one row to another.
+/// `json_decode` parses: not blank, its strings closed, its brackets balanced,
+/// no comma between top-level values and no raw NUL, which JSON never
+/// allows and at which the parser stops reading a scalar. Otherwise the join
+/// moves values from one row to another or drops part of a row.
 fn is_one_json_element(row: &str) -> bool {
     let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
     for b in row.bytes() {
+        if b == 0 {
+            return false;
+        }
         if in_string {
             match b {
                 _ if escaped => escaped = false,
@@ -289,6 +293,37 @@ mod tests {
                 .unwrap()
                 .equals_missing(&expected_series)
         );
+    }
+
+    #[test]
+    fn test_json_decode_refuses_a_row_that_is_not_one_value() {
+        let refused = [
+            "1,2",
+            "[1",
+            "1]",
+            "\"a",
+            "",
+            " ",
+            "1\u{0}2",
+            "true\u{0}false",
+            "[1\u{0}2,3]",
+        ];
+        for row in refused {
+            assert!(!is_one_json_element(row), "{row:?}");
+            let s = Series::new("json".into(), [Some("0"), Some(row), Some("3")]);
+            let err = s.str().unwrap().json_decode(None, None).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("row 1 is not a single JSON value"),
+                "{row:?}: {err}"
+            );
+        }
+        for row in [r#""a,b""#, r#""[\"]""#, "[1,[2,3]]", r#"{"a":[1,2]}"#, " 1 "] {
+            assert!(is_one_json_element(row), "{row:?}");
+        }
+        let s = Series::new("json".into(), [Some("[1,2]"), Some("[3]")]);
+        let decoded = s.str().unwrap().json_decode(None, None).unwrap();
+        assert_eq!(decoded.len(), 2);
     }
 
     #[test]
