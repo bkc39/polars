@@ -485,12 +485,14 @@ pub fn dec128_to_f64(x: i128, s: usize) -> f64 {
 #[inline]
 pub fn f64_to_dec128(x: f64, p: usize, s: usize) -> Option<i128> {
     // TODO: correctly rounded result. This rounds multiple times.
+    let scaled = (x * POW10_F64[s]).round_ties_even();
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    if !(x.abs() < POW10_F64[p]) {
+    if !(scaled.abs() < POW10_F64[p]) {
         // Comparison will fail for NaN, making us return None.
         return None;
     }
-    unsafe { Some((x * POW10_F64[s]).round_ties_even().to_int_unchecked()) }
+    // SAFETY: |scaled| < 10^38 < i128::MAX.
+    unsafe { Some(scaled.to_int_unchecked()) }
 }
 
 /// Converts between two Decimal128s, with a new precision and scale, returning
@@ -933,6 +935,17 @@ mod test {
         out.sort_by_key(|d| d.abs());
         out
     });
+
+    #[test]
+    fn test_f64_to_dec_checks_the_scaled_value() {
+        assert_eq!(f64_to_dec128(1.25, 5, 2), Some(125));
+        assert_eq!(f64_to_dec128(-999.99, 5, 2), Some(-99999));
+        for x in [1234.5, 12345.0, 999.995, 1000.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(f64_to_dec128(x, 5, 2), None, "{x}");
+            assert_eq!(f64_to_dec128(-x, 5, 2), None, "-{x}");
+        }
+        assert_eq!(f64_to_dec128(1e38, 38, 0), None);
+    }
 
     #[test]
     #[rustfmt::skip]
