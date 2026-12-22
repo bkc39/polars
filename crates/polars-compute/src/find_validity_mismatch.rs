@@ -5,6 +5,7 @@ use polars_utils::IdxSize;
 use polars_utils::itertools::Itertools;
 
 use crate::cast::CastOptionsImpl;
+use crate::propagate_nulls::propagate_nulls_fsl;
 
 /// Find the indices of the values where the validity mismatches.
 ///
@@ -74,13 +75,7 @@ pub fn find_validity_mismatch(left: &dyn Array, right: &dyn Array, idxs: &mut Ve
         left.downcast_ref::<FixedSizeListArray>(),
         right.downcast_ref::<FixedSizeListArray>(),
     ) {
-        assert_eq!(left.size(), right.size());
-        find_validity_mismatch_fsl_fsl_nested(
-            left.values().as_ref(),
-            right.values().as_ref(),
-            left.size(),
-            idxs,
-        )
+        find_validity_mismatch_fsl_fsl(left, right, idxs);
     }
 
     // (List, Array) / (Array, List)
@@ -113,6 +108,27 @@ pub fn find_validity_mismatch(left: &dyn Array, right: &dyn Array, idxs: &mut Ve
         return;
     }
     idxs[original_idxs_length..].sort_unstable();
+}
+
+/// Gathering a [`FixedSizeListArray`] leaves valid elements below a null row, so the nulls of each
+/// side go one level down before the elements are compared.
+fn find_validity_mismatch_fsl_fsl(
+    left: &FixedSizeListArray,
+    right: &FixedSizeListArray,
+    idxs: &mut Vec<IdxSize>,
+) {
+    assert_eq!(left.size(), right.size());
+    let size = left.size();
+    let propagated_left = propagate_nulls_fsl(left);
+    let propagated_right = propagate_nulls_fsl(right);
+    let left = propagated_left.as_ref().unwrap_or(left);
+    let right = propagated_right.as_ref().unwrap_or(right);
+    find_validity_mismatch_fsl_fsl_nested(
+        left.values().as_ref(),
+        right.values().as_ref(),
+        size,
+        idxs,
+    )
 }
 
 fn find_validity_mismatch_fsl_fsl_nested(
@@ -201,10 +217,5 @@ fn find_validity_mismatch_list_fsl_impl<O: Offset>(
         CastOptionsImpl::default(),
     )
     .unwrap();
-    find_validity_mismatch_fsl_fsl_nested(
-        left.values().as_ref(),
-        right.values().as_ref(),
-        right.size(),
-        idxs,
-    )
+    find_validity_mismatch_fsl_fsl(&left, right, idxs)
 }
