@@ -12,15 +12,12 @@ pub fn diff(s: &Series, n: i64, null_behavior: NullBehavior) -> PolarsResult<Ser
 
     match null_behavior {
         NullBehavior::Ignore => &s - &s.shift(n),
-        NullBehavior::Drop if n < 0 => {
-            let n = -n as usize;
-            let len = s.len() - n;
-            &s.slice(0, len) - &s.slice(n as i64, len)
-        },
         NullBehavior::Drop => {
-            let n = n as usize;
-            let len = s.len() - n;
-            &s.slice(n as i64, len) - &s.slice(0, len)
+            // A shift past the end drops every element.
+            let dropped = usize::try_from(n.unsigned_abs()).map_or(s.len(), |n| n.min(s.len()));
+            let len = s.len() - dropped;
+            let (start, end) = (s.slice(0, len), s.slice(dropped as i64, len));
+            if n < 0 { &start - &end } else { &end - &start }
         },
     }
 }
