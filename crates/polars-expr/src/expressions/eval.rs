@@ -139,18 +139,24 @@ impl EvalExpr {
             state.element = Arc::new(Some((flattened, validity.clone())));
             let mut column = self.evaluation.evaluate(&df, &state)?;
 
+            if is_agg && self.evaluation_is_scalar {
+                // A literal: one value for each row that is not null.
+                let rows = validity.as_ref().map_or(ca.len(), |v| v.set_bits());
+                let values = column.new_from_index(0, rows);
+                return Ok(match validity {
+                    Some(validity) => values.deposit(&validity),
+                    None => values,
+                });
+            }
+
             // Since `lit` is marked as elementwise, this may lead to problems.
             if column.len() == 1 && flattened_len != 1 {
                 column = column.new_from_index(0, flattened_len);
             }
 
-            if !is_agg || !self.evaluation_is_scalar {
-                column = ca
-                    .with_inner_values(column.as_materialized_series())
-                    .into_column();
-            }
-
-            return Ok(column);
+            return Ok(ca
+                .with_inner_values(column.as_materialized_series())
+                .into_column());
         }
 
         let offsets = ca.offsets()?;
@@ -309,12 +315,20 @@ impl EvalExpr {
 
         // Fast path: fully elementwise expression without masked out values.
         if self.evaluation_is_elementwise && !may_fail_on_masked_out_elements {
-            assert!(!self.evaluation_is_scalar);
-
             let mut state = state.clone();
             state.element = Arc::new(Some((flattened, None)));
 
             let mut column = self.evaluation.evaluate(&df, &state)?;
+            if is_agg && self.evaluation_is_scalar {
+                // A literal: one value for each row that is not null.
+                let rows = validity.as_ref().map_or(ca.len(), |v| v.set_bits());
+                let values = column.new_from_index(0, rows);
+                return Ok(match validity {
+                    Some(validity) => values.deposit(&validity),
+                    None => values,
+                });
+            }
+
             if column.len() == 1 && flattened_len != 1 {
                 column = column.new_from_index(0, flattened_len);
             }
