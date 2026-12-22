@@ -78,6 +78,17 @@ fn cast_impl_inner(
     dtype: &DataType,
     options: CastOptions,
 ) -> PolarsResult<Series> {
+    if let DataType::List(child_type) = dtype
+        && child_type.to_physical() != **child_type
+    {
+        // The leaves take a logical cast first; below, only the container changes.
+        let inner =
+            Series::try_from((name.clone(), chunks.to_vec()))?.cast_with_options(child_type, options)?;
+        let chunks = cast_chunks(inner.chunks(), &dtype.to_physical(), options)?;
+        // SAFETY: the chunks hold the physical values of `dtype`.
+        return Ok(unsafe { Series::from_chunks_and_dtype_unchecked(name, chunks, dtype) });
+    }
+
     let chunks = match dtype {
         #[cfg(feature = "dtype-decimal")]
         DataType::Decimal(_, _) => {
@@ -476,6 +487,14 @@ impl ChunkCast for ListChunked {
             },
             #[cfg(feature = "dtype-array")]
             Array(child_type, width) => {
+                // The leaves take a logical cast first: the physical one below would relabel
+                // them, dropping e.g. the scale of a Decimal.
+                let ca = if ca.inner_dtype() == &**child_type {
+                    ca
+                } else {
+                    let s = ca.cast_with_options(&List(child_type.clone()), options)?;
+                    Cow::Owned(s.list()?.clone())
+                };
                 let physical_type = dtype.to_physical();
 
                 // cast to the physical type to avoid logical chunks.
@@ -570,17 +589,19 @@ impl ChunkCast for ArrayChunked {
                 }
             },
             List(child_type) => {
-                let physical_type = dtype.to_physical();
+                // Only the container changes here; the leaves take a logical cast after it.
+                let list_type = List(Box::new(ca.inner_dtype().clone()));
                 // cast to the physical type to avoid logical chunks.
-                let chunks = cast_chunks(ca.chunks(), &physical_type, options)?;
+                let chunks = cast_chunks(ca.chunks(), &list_type.to_physical(), options)?;
                 // SAFETY: we just cast so the dtype matches.
                 // we must take this path to correct for physical types.
-                unsafe {
-                    Ok(Series::from_chunks_and_dtype_unchecked(
-                        ca.name().clone(),
-                        chunks,
-                        &List(child_type.clone()),
-                    ))
+                let list = unsafe {
+                    Series::from_chunks_and_dtype_unchecked(ca.name().clone(), chunks, &list_type)
+                };
+                if ca.inner_dtype() == &**child_type {
+                    Ok(list)
+                } else {
+                    list.cast_with_options(dtype, options)
                 }
             },
             _ => {
