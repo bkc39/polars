@@ -79,7 +79,7 @@ fn cast_impl_inner(
     options: CastOptions,
 ) -> PolarsResult<Series> {
     if let DataType::List(child_type) = dtype
-        && child_type.to_physical() != **child_type
+        && !child_type.is_null()
     {
         // Only the container changes here, as its nulls are the column's; the leaves take a
         // logical cast after it.
