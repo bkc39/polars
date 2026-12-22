@@ -1,10 +1,11 @@
-use arrow::array::{Array, FixedSizeListArray, ListArray, StructArray};
+use arrow::array::{Array, FixedSizeListArray, ListArray, PrimitiveArray, StructArray};
 use arrow::datatypes::ArrowDataType;
 use arrow::types::Offset;
 use polars_utils::IdxSize;
 use polars_utils::itertools::Itertools;
 
 use crate::cast::CastOptionsImpl;
+use crate::gather::take_unchecked;
 use crate::propagate_nulls::propagate_nulls_fsl;
 
 /// Find the indices of the values where the validity mismatches.
@@ -67,7 +68,7 @@ pub fn find_validity_mismatch(left: &dyn Array, right: &dyn Array, idxs: &mut Ve
         left.downcast_ref::<ListArray<i64>>(),
         right.downcast_ref::<ListArray<i64>>(),
     ) {
-        find_validity_mismatch_list_list_nested(left, right, idxs);
+        find_validity_mismatch_large_list(left, right, idxs);
     }
 
     // (FixedSizeList, FixedSizeList)
@@ -152,6 +153,33 @@ fn find_validity_mismatch_fsl_fsl_nested(
         }
         idxs.truncate(idxs.len() - offset);
     }
+}
+
+/// A list made from a [`FixedSizeListArray`] keeps the elements below its null rows, so when the
+/// offsets differ only the rows valid on both sides are compared.
+fn find_validity_mismatch_large_list(
+    left: &ListArray<i64>,
+    right: &ListArray<i64>,
+    idxs: &mut Vec<IdxSize>,
+) {
+    if left.offsets() == right.offsets() {
+        return find_validity_mismatch_list_list_nested(left, right, idxs);
+    }
+
+    let rows: Vec<IdxSize> = (0..left.len())
+        .filter(|i| left.is_valid(*i) && right.is_valid(*i))
+        .map(|i| i as IdxSize)
+        .collect();
+    let rows = PrimitiveArray::from_vec(rows);
+    // SAFETY: the rows are in bounds of both arrays, which have the same length.
+    let (left, right) = unsafe { (take_unchecked(left, &rows), take_unchecked(right, &rows)) };
+    let mut nested_idxs = Vec::new();
+    find_validity_mismatch_list_list_nested(
+        left.as_any().downcast_ref::<ListArray<i64>>().unwrap(),
+        right.as_any().downcast_ref::<ListArray<i64>>().unwrap(),
+        &mut nested_idxs,
+    );
+    idxs.extend(nested_idxs.iter().map(|i| rows.value(*i as usize)));
 }
 
 fn find_validity_mismatch_list_list_nested<O: Offset>(
