@@ -58,6 +58,19 @@ fn apply_operator_owned(left: Column, right: Column, op: Operator) -> PolarsResu
     }
 }
 
+#[cfg(feature = "dtype-struct")]
+fn float_leaves(dtype: &DataType) -> DataType {
+    match dtype {
+        DataType::Struct(fields) => DataType::Struct(
+            fields
+                .iter()
+                .map(|field| Field::new(field.name().clone(), float_leaves(field.dtype())))
+                .collect(),
+        ),
+        _ => DataType::Float64,
+    }
+}
+
 pub fn apply_operator(left: &Column, right: &Column, op: Operator) -> PolarsResult<Column> {
     use DataType::*;
     match op {
@@ -70,6 +83,14 @@ pub fn apply_operator(left: &Column, right: &Column, op: Operator) -> PolarsResu
         Operator::Plus => left + right,
         Operator::Minus => left - right,
         Operator::Multiply => left * right,
+        #[cfg(feature = "dtype-struct")]
+        Operator::RustDivide if left.dtype().is_struct() && right.dtype().is_struct() => {
+            // Cast to a struct dtype, not to Float64: a cast of an all-null or empty
+            // struct to Float64 is a flat Float64 column.
+            let left = left.cast(&float_leaves(left.dtype()))?;
+            let right = right.cast(&float_leaves(right.dtype()))?;
+            left / right
+        },
         Operator::RustDivide => left / right,
         Operator::TrueDivide => match left.dtype() {
             #[cfg(feature = "dtype-decimal")]

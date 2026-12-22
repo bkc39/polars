@@ -509,6 +509,14 @@ fn get_arithmetic_field(
     let mut left_field = left_ae.to_field_impl(ctx)?;
     let right_field = right_ae.to_field_impl(ctx)?;
 
+    #[cfg(feature = "dtype-struct")]
+    if matches!(op, Operator::RustDivide)
+        && let Some(dtype) = get_struct_div_dtype(&left_field.dtype, &right_field.dtype)?
+    {
+        left_field.coerce(dtype);
+        return Ok(left_field);
+    }
+
     let super_type = match op {
         Operator::Minus => {
             match (&left_field.dtype, &right_field.dtype) {
@@ -758,6 +766,57 @@ fn get_arithmetic_field(
 
     left_field.coerce(super_type);
     Ok(left_field)
+}
+
+/// The dtype of `left / right` where either is a struct, or `None` where the pair
+/// is not one the struct division takes. A number beside a struct is coerced to a
+/// struct of one field, and a null to the struct's dtype.
+#[cfg(feature = "dtype-struct")]
+fn get_struct_div_dtype(left: &DataType, right: &DataType) -> PolarsResult<Option<DataType>> {
+    use DataType::*;
+
+    fn one_field(fields: &[Field], dtype: &DataType) -> Vec<Field> {
+        fields
+            .iter()
+            .take(1)
+            .map(|field| Field::new(field.name.clone(), dtype.clone()))
+            .collect()
+    }
+
+    let dtype = match (left, right) {
+        (Struct(a), Struct(b)) => struct_div_fields(a, b)?,
+        (Struct(a), Null) => struct_div_fields(a, a)?,
+        (Null, Struct(b)) => struct_div_fields(b, b)?,
+        (Struct(a), r) if r.is_primitive_numeric() => struct_div_fields(a, &one_field(a, r))?,
+        (l, Struct(b)) if l.is_primitive_numeric() => struct_div_fields(&one_field(b, l), b)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(dtype))
+}
+
+/// Every numeric leaf of the quotient is a Float64, as `apply_operator` computes it.
+#[cfg(feature = "dtype-struct")]
+fn struct_div_fields(a: &[Field], b: &[Field]) -> PolarsResult<DataType> {
+    polars_ensure!(
+        a.len() == b.len() || b.len() == 1,
+        InvalidOperation: "cannot {} two structs of different length (left: {}, right: {})",
+        "div", a.len(), b.len()
+    );
+    let mut fields = Vec::with_capacity(a.len());
+    for (i, left) in a.iter().enumerate() {
+        let right = &b[i.min(b.len() - 1)];
+        let dtype = match (left.dtype(), right.dtype()) {
+            (DataType::Struct(a), DataType::Struct(b)) => struct_div_fields(a, b)?,
+            (l, r) if l.is_numeric() && r.is_numeric() => DataType::Float64,
+            (l, r) => polars_bail!(
+                InvalidOperation:
+                "cannot {} two structs with non-numeric fields: (left: {}, right: {})",
+                "div", l, r
+            ),
+        };
+        fields.push(Field::new(left.name.clone(), dtype));
+    }
+    Ok(DataType::Struct(fields))
 }
 
 fn get_truediv_field(left: Node, right: Node, ctx: &ToFieldContext) -> PolarsResult<Field> {
