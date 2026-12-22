@@ -252,6 +252,17 @@ pub trait ListNameSpaceImpl: AsList {
     #[cfg(feature = "diff")]
     fn lst_diff(&self, n: i64, null_behavior: NullBehavior) -> PolarsResult<ListChunked> {
         let ca = self.as_list();
+        if ca.null_count() == ca.len() {
+            // No list tells the dtype of its differences.
+            let inner = Series::new_empty(PlSmallStr::EMPTY, ca.inner_dtype());
+            let dtype = diff(&inner, n, null_behavior)
+                .map_or_else(|_| ca.inner_dtype().clone(), |s| s.dtype().clone());
+            return Ok(ListChunked::full_null_with_dtype(
+                ca.name().clone(),
+                ca.len(),
+                &dtype,
+            ));
+        }
         ca.try_apply_amortized(|s| diff(s.as_ref(), n, null_behavior))
     }
 
