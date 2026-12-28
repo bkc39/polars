@@ -284,7 +284,7 @@ impl Wrap<&DataFrame> {
         };
         polars_ensure!(
             every != 0,
-            ComputeError: "'every' argument must be at least 1{} for this index column, got {}", tu, options.every
+            ComputeError: "`every` duration must be at least 1{} for this index column, got {}", tu, options.every
         );
         if dt.is_empty() {
             let bounds = if options.include_boundaries {
