@@ -43,7 +43,8 @@ pub(crate) fn ensure_t_in_or_in_front_of_window(
         debug_assert!(gap >= 1);
 
         // Ceil division
-        let stride = (gap + nte_duration_fn(&every) - 1) / nte_duration_fn(&every);
+        let nte = nte_duration_fn(&every);
+        let stride = gap.saturating_add(nte - 1) / nte;
         debug_assert!(stride >= 1);
         let stride = std::cmp::max(stride, 1);
 
@@ -311,7 +312,7 @@ impl<'a> BoundsIter<'a> {
                             )
                             .unwrap();
                             // apply the 'offset'
-                            let start = offset_fn(&window.offset, start, None).unwrap();
+                            let start = offset_fn(&window.offset, start, None)?;
                             // make sure the first datapoint has a chance to be included
                             // and compute the end of the window defined by the 'period'
                             ensure_t_in_or_in_front_of_window(
@@ -339,6 +340,11 @@ impl<'a> BoundsIter<'a> {
     }
 }
 
+/// Unwraps a step of the windows; one past the end of time ends them.
+fn step(t: PolarsResult<i64>) -> i64 {
+    or_end_of_time(t).unwrap()
+}
+
 impl Iterator for BoundsIter<'_> {
     type Item = Bounds;
 
@@ -349,16 +355,16 @@ impl Iterator for BoundsIter<'_> {
                 // TODO: find some way to propagate error instead of unwrapping?
                 // Issue is that `next` needs to return `Option`.
                 TimeUnit::Nanoseconds => {
-                    self.bi.start = self.window.every.add_ns(self.bi.start, self.tz).unwrap();
-                    self.bi.stop = self.window.period.add_ns(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step(self.window.every.add_ns(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_ns(self.bi.start, self.tz));
                 },
                 TimeUnit::Microseconds => {
-                    self.bi.start = self.window.every.add_us(self.bi.start, self.tz).unwrap();
-                    self.bi.stop = self.window.period.add_us(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step(self.window.every.add_us(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_us(self.bi.start, self.tz));
                 },
                 TimeUnit::Milliseconds => {
-                    self.bi.start = self.window.every.add_ms(self.bi.start, self.tz).unwrap();
-                    self.bi.stop = self.window.period.add_ms(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step(self.window.every.add_ms(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_ms(self.bi.start, self.tz));
                 },
             }
             Some(out)
@@ -372,22 +378,16 @@ impl Iterator for BoundsIter<'_> {
         if self.bi.start < self.boundary.stop {
             match self.tu {
                 TimeUnit::Nanoseconds => {
-                    self.bi.start = (self.window.every * n)
-                        .add_ns(self.bi.start, self.tz)
-                        .unwrap();
-                    self.bi.stop = (self.window.period).add_ns(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step((self.window.every * n).add_ns(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_ns(self.bi.start, self.tz));
                 },
                 TimeUnit::Microseconds => {
-                    self.bi.start = (self.window.every * n)
-                        .add_us(self.bi.start, self.tz)
-                        .unwrap();
-                    self.bi.stop = (self.window.period).add_us(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step((self.window.every * n).add_us(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_us(self.bi.start, self.tz));
                 },
                 TimeUnit::Milliseconds => {
-                    self.bi.start = (self.window.every * n)
-                        .add_ms(self.bi.start, self.tz)
-                        .unwrap();
-                    self.bi.stop = (self.window.period).add_ms(self.bi.start, self.tz).unwrap();
+                    self.bi.start = step((self.window.every * n).add_ms(self.bi.start, self.tz));
+                    self.bi.stop = step(self.window.period.add_ms(self.bi.start, self.tz));
                 },
             }
             self.next()
@@ -409,7 +409,8 @@ impl<'a> BoundsIter<'a> {
             match self.tu {
                 TimeUnit::Nanoseconds => {
                     if gap
-                        > self.window.every.nte_duration_ns() + self.window.period.nte_duration_ns()
+                        > (self.window.every.nte_duration_ns())
+                            .saturating_add(self.window.period.nte_duration_ns())
                     {
                         stride = ((gap - self.window.period.nte_duration_ns()) as usize)
                             / (self.window.every.nte_duration_ns() as usize);
@@ -417,7 +418,8 @@ impl<'a> BoundsIter<'a> {
                 },
                 TimeUnit::Microseconds => {
                     if gap
-                        > self.window.every.nte_duration_us() + self.window.period.nte_duration_us()
+                        > (self.window.every.nte_duration_us())
+                            .saturating_add(self.window.period.nte_duration_us())
                     {
                         stride = ((gap - self.window.period.nte_duration_us()) as usize)
                             / (self.window.every.nte_duration_us() as usize);
@@ -425,7 +427,8 @@ impl<'a> BoundsIter<'a> {
                 },
                 TimeUnit::Milliseconds => {
                     if gap
-                        > self.window.every.nte_duration_ms() + self.window.period.nte_duration_ms()
+                        > (self.window.every.nte_duration_ms())
+                            .saturating_add(self.window.period.nte_duration_ms())
                     {
                         stride = ((gap - self.window.period.nte_duration_ms()) as usize)
                             / (self.window.every.nte_duration_ms() as usize);

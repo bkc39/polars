@@ -134,9 +134,13 @@ pub(crate) fn datetime_range_i64(
         );
         return match closed {
             ClosedWindow::Both => Ok((start..=end).step_by(step).collect::<Vec<i64>>()),
-            ClosedWindow::None => Ok((start + duration..end).step_by(step).collect::<Vec<i64>>()),
+            ClosedWindow::None => Ok((start.saturating_add(duration)..end)
+                .step_by(step)
+                .collect::<Vec<i64>>()),
             ClosedWindow::Left => Ok((start..end).step_by(step).collect::<Vec<i64>>()),
-            ClosedWindow::Right => Ok((start + duration..=end).step_by(step).collect::<Vec<i64>>()),
+            ClosedWindow::Right => Ok((start.saturating_add(duration)..=end)
+                .step_by(step)
+                .collect::<Vec<i64>>()),
         };
     }
 
@@ -151,20 +155,20 @@ pub(crate) fn datetime_range_i64(
         ClosedWindow::Both | ClosedWindow::Left => 0,
         ClosedWindow::Right | ClosedWindow::None => 1,
     };
-    let mut t = offset_fn(&(interval * i), start, time_zone)?;
+    let mut t = or_end_of_time(offset_fn(&(interval * i), start, time_zone))?;
     i += 1;
     match closed {
         ClosedWindow::Both | ClosedWindow::Right => {
-            while t <= end {
+            while t <= end && t < i64::MAX {
                 ts.push(t);
-                t = offset_fn(&(interval * i), start, time_zone)?;
+                t = or_end_of_time(offset_fn(&(interval * i), start, time_zone))?;
                 i += 1;
             }
         },
         ClosedWindow::Left | ClosedWindow::None => {
             while t < end {
                 ts.push(t);
-                t = offset_fn(&(interval * i), start, time_zone)?;
+                t = or_end_of_time(offset_fn(&(interval * i), start, time_zone))?;
                 i += 1;
             }
         },

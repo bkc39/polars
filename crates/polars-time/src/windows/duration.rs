@@ -4,8 +4,7 @@ use std::ops::{Add, Mul, Neg};
 
 use arrow::legacy::time_zone::Tz;
 use arrow::temporal_conversions::{
-    MICROSECONDS, MILLISECONDS, NANOSECONDS, timestamp_ms_to_datetime, timestamp_ns_to_datetime,
-    timestamp_us_to_datetime,
+    NANOSECONDS, timestamp_ms_to_datetime, timestamp_ns_to_datetime, timestamp_us_to_datetime,
 };
 #[cfg(feature = "timezones")]
 use chrono::TimeZone as ChronoTimeZone;
@@ -19,7 +18,7 @@ use polars_core::prelude::{
     Ambiguous, NonExistent, PolarsResult, TimeZone, datetime_to_timestamp_ms,
     datetime_to_timestamp_ns, datetime_to_timestamp_us, polars_bail,
 };
-use polars_error::{polars_ensure, polars_err};
+use polars_error::{PolarsError, polars_ensure, polars_err};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +31,16 @@ use crate::utils::try_localize_datetime;
 #[cfg(feature = "timezones")]
 use crate::utils::unlocalize_datetime;
 use crate::windows::calendar::{DAYS_PER_MONTH, is_leap_year};
+
+const MAX_YEARS: i64 = 260_000;
+
+/// The time a step gives, or the end of time if the step goes past it.
+pub(crate) fn or_end_of_time(t: PolarsResult<i64>) -> PolarsResult<i64> {
+    match t {
+        Err(PolarsError::OutOfBounds(_)) => Ok(i64::MAX),
+        t => t,
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -343,9 +352,10 @@ impl Duration {
             }
         }
 
-        // Adding the duration to a timestamp multiplies the weeks and days by their length in the
-        // unit of the timestamp.
-        add(add(0, weeks, NS_WEEK / 1000)?, days, NS_DAY / 1000)?;
+        // No date moves by more than the years chrono has.
+        if months > MAX_YEARS * 12 || add(days, weeks, 7)? > MAX_YEARS * 365 {
+            return Err(too_large());
+        }
 
         Ok(Duration {
             months,
@@ -518,54 +528,62 @@ impl Duration {
     /// Estimated duration of the window duration. Not a very good one if not a constant duration.
     #[doc(hidden)]
     pub const fn duration_ns(&self) -> i64 {
-        self.months * 28 * 24 * 3600 * NANOSECONDS
-            + self.weeks * NS_WEEK
-            + self.days * NS_DAY
-            + self.nsecs
+        self.months
+            .saturating_mul(28 * NS_DAY)
+            .saturating_add(self.weeks.saturating_mul(NS_WEEK))
+            .saturating_add(self.days.saturating_mul(NS_DAY))
+            .saturating_add(self.nsecs)
     }
 
     #[doc(hidden)]
     pub const fn duration_us(&self) -> i64 {
-        self.months * 28 * 24 * 3600 * MICROSECONDS
-            + (self.weeks * NS_WEEK / 1000 + self.nsecs / 1000 + self.days * NS_DAY / 1000)
+        self.months
+            .saturating_mul(28 * NS_DAY / 1000)
+            .saturating_add(self.weeks.saturating_mul(NS_WEEK / 1000))
+            .saturating_add(self.days.saturating_mul(NS_DAY / 1000))
+            .saturating_add(self.nsecs / 1000)
     }
 
     #[doc(hidden)]
     pub const fn duration_ms(&self) -> i64 {
-        self.months * 28 * 24 * 3600 * MILLISECONDS
-            + (self.weeks * NS_WEEK / 1_000_000
-                + self.nsecs / 1_000_000
-                + self.days * NS_DAY / 1_000_000)
+        self.months
+            .saturating_mul(28 * NS_DAY / 1_000_000)
+            .saturating_add(self.weeks.saturating_mul(NS_WEEK / 1_000_000))
+            .saturating_add(self.days.saturating_mul(NS_DAY / 1_000_000))
+            .saturating_add(self.nsecs / 1_000_000)
     }
 
     /// Not-to-exceed estimated duration of the window duration. The actual duration will be
     /// less or equal than the estimate.
     #[doc(hidden)]
     pub const fn nte_duration_ns(&self) -> i64 {
-        self.months * (31 * 24 + 1) * 3600 * NANOSECONDS
-            + self.weeks * NTE_NS_WEEK
-            + self.days * NTE_NS_DAY
-            + self.nsecs
+        self.months
+            .saturating_mul((31 * 24 + 1) * NS_HOUR)
+            .saturating_add(self.weeks.saturating_mul(NTE_NS_WEEK))
+            .saturating_add(self.days.saturating_mul(NTE_NS_DAY))
+            .saturating_add(self.nsecs)
     }
 
     #[doc(hidden)]
     pub const fn nte_duration_us(&self) -> i64 {
-        self.months * (31 * 24 + 1) * 3600 * MICROSECONDS
-            + self.weeks * NTE_NS_WEEK / 1000
-            + self.days * NTE_NS_DAY / 1000
-            + self.nsecs / 1000
+        self.months
+            .saturating_mul((31 * 24 + 1) * NS_HOUR / 1000)
+            .saturating_add(self.weeks.saturating_mul(NTE_NS_WEEK / 1000 + 1))
+            .saturating_add(self.days.saturating_mul(NTE_NS_DAY / 1000 + 1))
+            .saturating_add(self.nsecs / 1000)
     }
 
     #[doc(hidden)]
     pub const fn nte_duration_ms(&self) -> i64 {
-        self.months * (31 * 24 + 1) * 3600 * MILLISECONDS
-            + self.weeks * NTE_NS_WEEK / 1_000_000
-            + self.days * NTE_NS_DAY / 1_000_000
-            + self.nsecs / 1_000_000
+        self.months
+            .saturating_mul((31 * 24 + 1) * NS_HOUR / 1_000_000)
+            .saturating_add(self.weeks.saturating_mul(NTE_NS_WEEK / 1_000_000 + 1))
+            .saturating_add(self.days.saturating_mul(NTE_NS_DAY / 1_000_000 + 1))
+            .saturating_add(self.nsecs / 1_000_000)
     }
 
     #[doc(hidden)]
-    fn add_month(ts: NaiveDateTime, n_months: i64, negative: bool) -> NaiveDateTime {
+    fn add_month(ts: NaiveDateTime, n_months: i64, negative: bool) -> Option<NaiveDateTime> {
         let mut months = n_months;
         if negative {
             months = -months;
@@ -604,9 +622,26 @@ impl Duration {
         let minute = ts.minute();
         let sec = ts.second();
         let nsec = ts.nanosecond();
-        new_datetime(year, month as u32, day, hour, minute, sec, nsec).expect(
-            "Expected valid datetime, please open an issue at https://github.com/pola-rs/polars/issues"
-        )
+        new_datetime(year, month as u32, day, hour, minute, sec, nsec)
+    }
+
+    fn too_long(&self) -> PolarsError {
+        polars_err!(OutOfBounds: "duration {} is too long for the unit of the column", self)
+    }
+
+    /// `t` moved by `delta`, in the direction of the duration.
+    fn shift(&self, t: i64, delta: i64) -> PolarsResult<i64> {
+        let moved = if self.negative {
+            t.checked_sub(delta)
+        } else {
+            t.checked_add(delta)
+        };
+        moved.ok_or_else(|| self.too_long())
+    }
+
+    /// `t` moved back by what is left of a truncation.
+    fn back(&self, t: i64, remainder: i64) -> PolarsResult<i64> {
+        t.checked_sub(remainder).ok_or_else(|| self.too_long())
     }
 
     /// Localize result to given time zone, respecting RFC5545 to deal with non-existent or
@@ -687,7 +722,7 @@ impl Duration {
                 if remainder < 0 {
                     remainder += duration
                 }
-                let result_timestamp = t - remainder;
+                let result_timestamp = self.back(t, remainder)?;
                 let result_dt_local = _timestamp_to_datetime(result_timestamp);
                 let result_dt_utc =
                     self.localize_result_rfc_5545(original_dt_utc, result_dt_local, tz)?;
@@ -698,7 +733,7 @@ impl Duration {
                 if remainder < 0 {
                     remainder += duration
                 }
-                Ok(t - remainder)
+                self.back(t, remainder)
             },
         }
     }
@@ -740,7 +775,7 @@ impl Duration {
         if remainder < 0 {
             remainder += 7 * self.weeks * daily_duration
         }
-        let result_t_local = t - remainder;
+        let result_t_local = self.back(t, remainder)?;
         match tz {
             #[cfg(feature = "timezones")]
             // for UTC, use fastpath below (same as naive)
@@ -823,17 +858,21 @@ impl Duration {
             remainder_days += DAYS_PER_MONTH[_is_leap_year as usize][(month - 1) as usize];
             remainder_months -= 1;
         }
+        let remainder = daily_duration
+            .checked_mul(remainder_days)
+            .ok_or_else(|| self.too_long())?;
+        let result_t_local = self.back(t, remainder)?;
 
         match tz {
             #[cfg(feature = "timezones")]
             // for UTC, use fastpath below (same as naive)
             Some(tz) if tz != &chrono_tz::UTC => {
-                let result_dt_local = timestamp_to_datetime(t - remainder_days * daily_duration);
+                let result_dt_local = timestamp_to_datetime(result_t_local);
                 let result_dt_utc =
                     self.localize_result_rfc_5545(original_dt_utc, result_dt_local, tz)?;
                 Ok(datetime_to_timestamp(result_dt_utc))
             },
-            _ => Ok(t - remainder_days * daily_duration),
+            _ => Ok(result_t_local),
         }
     }
 
@@ -869,7 +908,9 @@ impl Duration {
             },
             // truncate by days
             (0, 0, _, 0) => {
-                let duration = self.days * nsecs_to_unit(NS_DAY);
+                let duration = nsecs_to_unit(NS_DAY)
+                    .checked_mul(self.days)
+                    .ok_or_else(|| self.too_long())?;
                 self.truncate_subweekly(
                     t,
                     tz,
@@ -881,6 +922,9 @@ impl Duration {
             // truncate by weeks
             (0, _, 0, 0) => {
                 let duration = nsecs_to_unit(NS_DAY);
+                duration
+                    .checked_mul(7 * self.weeks)
+                    .ok_or_else(|| self.too_long())?;
                 self.truncate_weekly(
                     t,
                     tz,
@@ -958,29 +1002,41 @@ impl Duration {
         let d = self;
 
         if d.months > 0 {
+            // The conversions to a timestamp wrap around: a month is at least 28 days, and going
+            // that far must neither overflow nor turn back.
+            let least = (28 * nsecs_to_unit(NS_DAY))
+                .checked_mul(d.months)
+                .ok_or_else(|| d.too_long())?;
+            d.shift(t, least)?;
+            let before = t;
             t = match tz {
                 #[cfg(feature = "timezones")]
                 // for UTC, use fastpath below (same as naive)
                 Some(tz) if tz != &chrono_tz::UTC => {
                     let original_dt_utc = timestamp_to_datetime(t);
                     let original_dt_local = unlocalize_datetime(original_dt_utc, tz);
-                    let result_dt_local = Self::add_month(original_dt_local, d.months, d.negative);
+                    let result_dt_local = Self::add_month(original_dt_local, d.months, d.negative)
+                        .ok_or_else(|| d.too_long())?;
                     datetime_to_timestamp(self.localize_result_rfc_5545(
                         original_dt_utc,
                         result_dt_local,
                         tz,
                     )?)
                 },
-                _ => datetime_to_timestamp(Self::add_month(
-                    timestamp_to_datetime(t),
-                    d.months,
-                    d.negative,
-                )),
+                _ => datetime_to_timestamp(
+                    Self::add_month(timestamp_to_datetime(t), d.months, d.negative)
+                        .ok_or_else(|| d.too_long())?,
+                ),
             };
+            if (t < before) != d.negative {
+                return Err(d.too_long());
+            }
         }
 
         if d.weeks > 0 {
-            let t_weeks = nsecs_to_unit(NS_WEEK) * self.weeks;
+            let t_weeks = nsecs_to_unit(NS_WEEK)
+                .checked_mul(self.weeks)
+                .ok_or_else(|| d.too_long())?;
             t = match tz {
                 #[cfg(feature = "timezones")]
                 // for UTC, use fastpath below (same as naive)
@@ -988,7 +1044,7 @@ impl Duration {
                     let original_dt_utc = timestamp_to_datetime(t);
                     let original_dt_local = unlocalize_datetime(original_dt_utc, tz);
                     let mut result_timestamp_local = datetime_to_timestamp(original_dt_local);
-                    result_timestamp_local += if d.negative { -t_weeks } else { t_weeks };
+                    result_timestamp_local = d.shift(result_timestamp_local, t_weeks)?;
                     let result_dt_local = timestamp_to_datetime(result_timestamp_local);
                     datetime_to_timestamp(self.localize_result_rfc_5545(
                         original_dt_utc,
@@ -996,18 +1052,14 @@ impl Duration {
                         tz,
                     )?)
                 },
-                _ => {
-                    if d.negative {
-                        t - t_weeks
-                    } else {
-                        t + t_weeks
-                    }
-                },
+                _ => d.shift(t, t_weeks)?,
             };
         }
 
         if d.days > 0 {
-            let t_days = nsecs_to_unit(NS_DAY) * self.days;
+            let t_days = nsecs_to_unit(NS_DAY)
+                .checked_mul(self.days)
+                .ok_or_else(|| d.too_long())?;
             t = match tz {
                 #[cfg(feature = "timezones")]
                 // for UTC, use fastpath below (same as naive)
@@ -1015,19 +1067,13 @@ impl Duration {
                     let original_dt_utc = timestamp_to_datetime(t);
                     let original_dt_local = unlocalize_datetime(original_dt_utc, tz);
                     t = datetime_to_timestamp(original_dt_local);
-                    t += if d.negative { -t_days } else { t_days };
+                    t = d.shift(t, t_days)?;
                     let result_dt_local = timestamp_to_datetime(t);
                     let result_dt_utc =
                         self.localize_result_rfc_5545(original_dt_utc, result_dt_local, tz)?;
                     datetime_to_timestamp(result_dt_utc)
                 },
-                _ => {
-                    if d.negative {
-                        t - t_days
-                    } else {
-                        t + t_days
-                    }
-                },
+                _ => d.shift(t, t_days)?,
             };
         }
 
@@ -1043,8 +1089,7 @@ impl Duration {
             timestamp_ns_to_datetime,
             datetime_to_timestamp_ns,
         );
-        let nsecs = if d.negative { -d.nsecs } else { d.nsecs };
-        Ok(new_t? + nsecs)
+        d.shift(new_t?, d.nsecs)
     }
 
     pub fn add_us(&self, t: i64, tz: Option<&Tz>) -> PolarsResult<i64> {
@@ -1056,8 +1101,7 @@ impl Duration {
             timestamp_us_to_datetime,
             datetime_to_timestamp_us,
         );
-        let nsecs = if d.negative { -d.nsecs } else { d.nsecs };
-        Ok(new_t? + nsecs / 1_000)
+        d.shift(new_t?, d.nsecs / 1_000)
     }
 
     pub fn add_ms(&self, t: i64, tz: Option<&Tz>) -> PolarsResult<i64> {
@@ -1069,8 +1113,7 @@ impl Duration {
             timestamp_ms_to_datetime,
             datetime_to_timestamp_ms,
         );
-        let nsecs = if d.negative { -d.nsecs } else { d.nsecs };
-        Ok(new_t? + nsecs / 1_000_000)
+        d.shift(new_t?, d.nsecs / 1_000_000)
     }
 }
 
@@ -1082,10 +1125,10 @@ impl Mul<i64> for Duration {
             rhs = -rhs;
             self.negative = !self.negative
         }
-        self.months *= rhs;
-        self.weeks *= rhs;
-        self.days *= rhs;
-        self.nsecs *= rhs;
+        self.months = self.months.saturating_mul(rhs);
+        self.weeks = self.weeks.saturating_mul(rhs);
+        self.days = self.days.saturating_mul(rhs);
+        self.nsecs = self.nsecs.saturating_mul(rhs);
         self
     }
 }

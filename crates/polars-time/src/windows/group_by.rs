@@ -1061,19 +1061,25 @@ impl GroupByDynamicWindower {
             let gap = target - lower_bound;
             let nth = match self.tu {
                 TimeUnit::Nanoseconds
-                    if gap > self.every.nte_duration_ns() + self.period.nte_duration_ns() =>
+                    if gap
+                        > (self.every.nte_duration_ns())
+                            .saturating_add(self.period.nte_duration_ns()) =>
                 {
                     ((gap - self.period.nte_duration_ns()) as usize)
                         / (self.every.nte_duration_ns() as usize)
                 },
                 TimeUnit::Microseconds
-                    if gap > self.every.nte_duration_us() + self.period.nte_duration_us() =>
+                    if gap
+                        > (self.every.nte_duration_us())
+                            .saturating_add(self.period.nte_duration_us()) =>
                 {
                     ((gap - self.period.nte_duration_us()) as usize)
                         / (self.every.nte_duration_us() as usize)
                 },
                 TimeUnit::Milliseconds
-                    if gap > self.every.nte_duration_ms() + self.period.nte_duration_ms() =>
+                    if gap
+                        > (self.every.nte_duration_ms())
+                            .saturating_add(self.period.nte_duration_ms()) =>
                 {
                     ((gap - self.period.nte_duration_ms()) as usize)
                         / (self.every.nte_duration_ms() as usize)

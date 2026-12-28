@@ -407,6 +407,10 @@ impl Wrap<&DataFrame> {
             let overlapping = overlapping(&groups);
             PolarsResult::Ok(GroupsType::new_slice(groups, overlapping, true))
         }?;
+        polars_ensure!(
+            !upper_bound.as_ref().is_some_and(|upper| upper.contains(&i64::MAX)),
+            OutOfBounds: "the end of a window is past the range of the index column"
+        );
         // note that if 'group_by' is none we can be sure that the index column, the lower column and the
         // upper column remain/are sorted
 
