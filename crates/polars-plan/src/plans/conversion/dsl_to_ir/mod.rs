@@ -1675,8 +1675,9 @@ fn resolve_group_by(
             pop_keys = true;
             let dtype = input_schema.try_get(name.as_str())?;
             if options.include_boundaries {
-                output_schema.with_column("_lower_boundary".into(), dtype.clone());
-                output_schema.with_column("_upper_boundary".into(), dtype.clone());
+                let boundary = polars_time::boundary_dtype(dtype);
+                output_schema.with_column("_lower_boundary".into(), boundary.clone());
+                output_schema.with_column("_upper_boundary".into(), boundary);
             }
             output_schema.with_column(name.clone(), dtype.clone());
         }

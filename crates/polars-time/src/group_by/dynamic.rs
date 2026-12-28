@@ -82,6 +82,14 @@ fn check_sortedness_slice(v: &[i64]) -> PolarsResult<()> {
 pub const LB_NAME: &str = "_lower_boundary";
 pub const UB_NAME: &str = "_upper_boundary";
 
+/// The dtype of the boundary columns of an index column of dtype `index`.
+pub fn boundary_dtype(index: &DataType) -> DataType {
+    match index {
+        DataType::Date => DataType::Datetime(TimeUnit::Microseconds, None),
+        dtype => dtype.clone(),
+    }
+}
+
 pub trait PolarsTemporalGroupby {
     fn rolling(
         &self,
