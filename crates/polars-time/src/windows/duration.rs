@@ -19,7 +19,7 @@ use polars_core::prelude::{
     Ambiguous, NonExistent, PolarsResult, TimeZone, datetime_to_timestamp_ms,
     datetime_to_timestamp_ns, datetime_to_timestamp_us, polars_bail,
 };
-use polars_error::polars_ensure;
+use polars_error::{polars_ensure, polars_err};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -225,10 +225,19 @@ impl Duration {
 
         // walk the byte-string, identifying number-unit pairs
         let mut parsed_int = false;
-        let mut months = 0;
-        let mut weeks = 0;
-        let mut days = 0;
-        let mut nsecs = 0;
+        let mut months = 0i64;
+        let mut weeks = 0i64;
+        let mut days = 0i64;
+        let mut nsecs = 0i64;
+
+        let too_large = || {
+            polars_err!(InvalidOperation: "{} '{}' is too large", parse_type, original_string)
+        };
+        let add = |total: i64, n: i64, unit: i64| {
+            n.checked_mul(unit)
+                .and_then(|n| total.checked_add(n))
+                .ok_or_else(too_large)
+        };
 
         while pos < s.len() {
             let ch = s[pos];
@@ -245,7 +254,10 @@ impl Duration {
             // get integer value from the raw bytes
             let mut n = 0i64;
             while pos < s.len() && s[pos].is_ascii_digit() {
-                n = n * 10 + (s[pos] - b'0') as i64;
+                n = n
+                    .checked_mul(10)
+                    .and_then(|n| n.checked_add((s[pos] - b'0') as i64))
+                    .ok_or_else(too_large)?;
                 pos += 1;
             }
             if pos >= s.len() {
@@ -290,34 +302,34 @@ impl Duration {
             let unit = &s[unit_start..unit_end];
             match unit {
                 // matches that are allowed for both duration and interval
-                b"ns" => nsecs += n,
-                b"us" => nsecs += n * NS_MICROSECOND,
-                b"ms" => nsecs += n * NS_MILLISECOND,
-                b"s" => nsecs += n * NS_SECOND,
-                b"m" => nsecs += n * NS_MINUTE,
-                b"h" => nsecs += n * NS_HOUR,
-                b"d" => days += n,
-                b"w" => weeks += n,
-                b"mo" => months += n,
-                b"q" => months += n * 3,
-                b"y" => months += n * 12,
+                b"ns" => nsecs = add(nsecs, n, 1)?,
+                b"us" => nsecs = add(nsecs, n, NS_MICROSECOND)?,
+                b"ms" => nsecs = add(nsecs, n, NS_MILLISECOND)?,
+                b"s" => nsecs = add(nsecs, n, NS_SECOND)?,
+                b"m" => nsecs = add(nsecs, n, NS_MINUTE)?,
+                b"h" => nsecs = add(nsecs, n, NS_HOUR)?,
+                b"d" => days = add(days, n, 1)?,
+                b"w" => weeks = add(weeks, n, 1)?,
+                b"mo" => months = add(months, n, 1)?,
+                b"q" => months = add(months, n, 3)?,
+                b"y" => months = add(months, n, 12)?,
                 b"i" => {
-                    nsecs += n;
+                    nsecs = add(nsecs, n, 1)?;
                     parsed_int = true;
                 },
                 // interval-only (verbose/sql) matches
                 _ if as_interval => match unit {
-                    b"nanosecond" | b"nanoseconds" => nsecs += n,
-                    b"microsecond" | b"microseconds" => nsecs += n * NS_MICROSECOND,
-                    b"millisecond" | b"milliseconds" => nsecs += n * NS_MILLISECOND,
-                    b"sec" | b"secs" | b"second" | b"seconds" => nsecs += n * NS_SECOND,
-                    b"min" | b"mins" | b"minute" | b"minutes" => nsecs += n * NS_MINUTE,
-                    b"hour" | b"hours" => nsecs += n * NS_HOUR,
-                    b"day" | b"days" => days += n,
-                    b"week" | b"weeks" => weeks += n,
-                    b"mon" | b"mons" | b"month" | b"months" => months += n,
-                    b"quarter" | b"quarters" => months += n * 3,
-                    b"year" | b"years" => months += n * 12,
+                    b"nanosecond" | b"nanoseconds" => nsecs = add(nsecs, n, 1)?,
+                    b"microsecond" | b"microseconds" => nsecs = add(nsecs, n, NS_MICROSECOND)?,
+                    b"millisecond" | b"milliseconds" => nsecs = add(nsecs, n, NS_MILLISECOND)?,
+                    b"sec" | b"secs" | b"second" | b"seconds" => nsecs = add(nsecs, n, NS_SECOND)?,
+                    b"min" | b"mins" | b"minute" | b"minutes" => nsecs = add(nsecs, n, NS_MINUTE)?,
+                    b"hour" | b"hours" => nsecs = add(nsecs, n, NS_HOUR)?,
+                    b"day" | b"days" => days = add(days, n, 1)?,
+                    b"week" | b"weeks" => weeks = add(weeks, n, 1)?,
+                    b"mon" | b"mons" | b"month" | b"months" => months = add(months, n, 1)?,
+                    b"quarter" | b"quarters" => months = add(months, n, 3)?,
+                    b"year" | b"years" => months = add(months, n, 12)?,
                     _ => {
                         let unit_str = std::str::from_utf8(unit).unwrap_or("<invalid>");
                         let valid_units = "'year', 'month', 'quarter', 'week', 'day', 'hour', 'minute', 'second', 'millisecond', 'microsecond', 'nanosecond'";
@@ -331,11 +343,15 @@ impl Duration {
             }
         }
 
+        // Adding the duration to a timestamp multiplies the weeks and days by their length in the
+        // unit of the timestamp.
+        add(add(0, weeks, NS_WEEK / 1000)?, days, NS_DAY / 1000)?;
+
         Ok(Duration {
-            months: months.abs(),
-            weeks: weeks.abs(),
-            days: days.abs(),
-            nsecs: nsecs.abs(),
+            months,
+            weeks,
+            days,
+            nsecs,
             negative: leading_minus,
             parsed_int,
         })

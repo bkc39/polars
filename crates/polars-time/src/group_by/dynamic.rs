@@ -277,8 +277,25 @@ impl Wrap<&DataFrame> {
         time_type: &DataType,
     ) -> PolarsResult<(Column, Vec<Column>, GroupPositions)> {
         polars_ensure!(!options.every.negative, ComputeError: "'every' argument must be positive");
+        let every = match tu {
+            TimeUnit::Nanoseconds => options.every.duration_ns(),
+            TimeUnit::Microseconds => options.every.duration_us(),
+            TimeUnit::Milliseconds => options.every.duration_ms(),
+        };
+        polars_ensure!(
+            every != 0,
+            ComputeError: "'every' argument must be at least 1{} for this index column, got {}", tu, options.every
+        );
         if dt.is_empty() {
-            return dt.cast(time_type).map(|s| (s, vec![], Default::default()));
+            let bounds = if options.include_boundaries {
+                vec![
+                    dt.clone().with_name(PlSmallStr::from_static(LB_NAME)),
+                    dt.clone().with_name(PlSmallStr::from_static(UB_NAME)),
+                ]
+            } else {
+                vec![]
+            };
+            return dt.cast(time_type).map(|s| (s, bounds, Default::default()));
         }
 
         // A requirement for the index so we can set this such that downstream code has this info.
@@ -317,9 +334,13 @@ impl Wrap<&DataFrame> {
                 _ => unreachable!(),
             };
 
-        let overlapping = match options.closed_window {
-            ClosedWindow::Both => options.period >= options.every,
-            _ => options.period > options.every,
+        // Comparing `period` to `every` takes a month for 28 days, so look at the groups as well.
+        let overlapping = |groups: &[[IdxSize; 2]]| {
+            let by_options = match options.closed_window {
+                ClosedWindow::Both => options.period >= options.every,
+                _ => options.period > options.every,
+            };
+            by_options || groups.windows(2).any(|w| w[0][0] + w[0][1] > w[1][0])
         };
 
         let groups = if let Some(groups) = group_by.as_ref() {
@@ -367,6 +388,7 @@ impl Wrap<&DataFrame> {
             });
 
             update_bounds(lower, upper);
+            let overlapping = overlapping(&groups);
             PolarsResult::Ok(GroupsType::new_slice(groups, overlapping, true))
         } else {
             let vals = dt.physical().downcast_iter().next().unwrap();
@@ -382,6 +404,7 @@ impl Wrap<&DataFrame> {
                 options.start_by,
             )?;
             update_bounds(lower, upper);
+            let overlapping = overlapping(&groups);
             PolarsResult::Ok(GroupsType::new_slice(groups, overlapping, true))
         }?;
         // note that if 'group_by' is none we can be sure that the index column, the lower column and the

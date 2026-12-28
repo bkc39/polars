@@ -1,5 +1,5 @@
 use arrow::array::PrimitiveArray;
-use polars_time::prelude::RollingWindower;
+use polars_time::prelude::{RollingWindower, ensure_duration_matches_dtype};
 use polars_time::{ClosedWindow, Duration, PolarsTemporalGroupby, RollingGroupOptions};
 use polars_utils::UnitVec;
 
@@ -85,6 +85,8 @@ impl PhysicalExpr for RollingExpr {
         index_column.groups();
 
         let mut index_column_data = index_column.flat_naive();
+        ensure_duration_matches_dtype(self.period, index_column_data.dtype(), "period")?;
+        ensure_duration_matches_dtype(self.offset, index_column_data.dtype(), "offset")?;
         use DataType as DT;
         let (time_unit, time_zone): (TimeUnit, Option<TimeZone>) = match index_column_data.dtype() {
             DT::Datetime(tu, tz) => (*tu, tz.clone()),
